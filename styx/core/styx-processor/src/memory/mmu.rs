@@ -701,17 +701,13 @@ impl Writable for SudoCodeMemoryOp<'_> {
 }
 
 impl HasRegions for Mmu {
+    #[inline]
     fn regions(&self) -> impl Iterator<Item = &MemoryRegion> {
-        // collect to vec so that the iters are the same type
-        match &*self.memory {
-            MemoryBackend::Harvard { code, data } => code
-                .regions
-                .iter()
-                .chain(data.regions.iter())
-                .collect_vec()
-                .into_iter(),
-            MemoryBackend::VonNeumann { memory } => memory.regions.iter().collect_vec().into_iter(),
-        }
+        let (code, data): (&[MemoryRegion], &[MemoryRegion]) = match &*self.memory {
+            MemoryBackend::Harvard { code, data } => (&code.regions, &data.regions),
+            MemoryBackend::VonNeumann { memory } => (&memory.regions, &[]),
+        };
+        code.iter().chain(data.iter())
     }
 }
 
