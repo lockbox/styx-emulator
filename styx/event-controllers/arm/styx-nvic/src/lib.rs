@@ -792,13 +792,19 @@ impl Nvic {
         self.exceptions.read().unwrap()[(irqn + 15) as usize].active
     }
 
-    /// Activates the provided interrupt and sets the active flag to true
+    /// Activates the provided interrupt.
+    ///
+    /// - Set the active flag to true
+    /// - Clear the pending flag to false
     fn activate_interrupt(&self, irqn: ExceptionNumber) {
         debug!(
             "Setting IRQn: {irqn} to active, currently active={:?}",
             self.exceptions.read().unwrap()[(irqn + 15) as usize].active
         );
-        self.exceptions.write().unwrap()[(irqn + 15) as usize].active = true;
+
+        let exception = &mut self.exceptions.write().unwrap()[(irqn + 15) as usize];
+        exception.active = true;
+        exception.pending = false;
     }
 
     /// Clears the active status for an interrupt
@@ -1192,5 +1198,17 @@ mod tests {
         heap.push(b);
 
         assert_eq!(*heap.peek().unwrap(), b);
+    }
+
+    #[test]
+    fn activating_an_exception_consumes_its_pending_state() {
+        let nvic = Nvic::default();
+        nvic.exceptions.write().unwrap()[14].pending = true;
+        nvic.activate_interrupt(-1);
+
+        // must set active *and* clear pending
+        let systick = nvic.exceptions.read().unwrap()[14];
+        assert!(systick.active);
+        assert!(!systick.pending);
     }
 }
