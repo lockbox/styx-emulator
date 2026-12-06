@@ -1037,6 +1037,11 @@ impl Nvic {
     /// - if not, set it to true and return true
     /// - if it is, check if the new priority is higher than the current priority
     ///   (higher priority means lower number), return true if so else false
+    ///
+    /// **NOTE**: the currently executing interrupt is the last element in the
+    /// `current_priority` stack, and the new interrupt's priority is compared
+    /// to that value to determine if it can preempt the current interrupt. If
+    /// so, it is pushed onto the stack and the function returns true.
     fn interrupt_begin(&self, new_priority: i16) -> bool {
         // if !self.active() {
         //     return false;
@@ -1073,10 +1078,30 @@ impl Nvic {
     }
 
     /// Clears the flag that says the [`Nvic`] is currently executing an
-    /// interrupt
+    /// interrupt.
+    ///
+    /// - Must pop the current priority off the stack when the interrupt is complete.
+    /// - Must account for chained-interrupts, where an interrupt can preempt another
+    ///   interrupt, and the current priority stack must be maintained correctly.
+    ///
+    /// **NOTE**: The [`Nvic`] is still considered to be executing an interrupt
+    /// after this function is called and there is still a priority on the stack.
+    /// The [`Nvic`] is only considered to be not executing an interrupt when
+    /// `current_priority` is empty.
     #[inline]
     fn interrupt_complete(&self) {
-        self.executing_interrupt.store(false, Ordering::Release);
+        let mut priority_stack = self.current_priority.lock().unwrap();
+
+        // pop the priority of the current interrupt (should never fail but
+        // will panic if the stack is empty).
+        if priority_stack.len() > 1 {
+            priority_stack.pop();
+        }
+
+        // update the executing_interrupt flag based on if there are still
+        // priorities (more interrupts to execute) on the stack.
+        self.executing_interrupt
+            .store(!priority_stack.is_empty(), Ordering::Release);
     }
 
     /// Calculates the address of the desired interrupt vector
@@ -1192,5 +1217,50 @@ mod tests {
         heap.push(b);
 
         assert_eq!(*heap.peek().unwrap(), b);
+    }
+
+    #[test]
+    fn sequential_return_removes_one_priority_per_completed_handler() {
+        let nvic = Nvic::default();
+        for _ in 0..32 {
+            assert!(nvic.interrupt_begin(0x80));
+            nvic.interrupt_complete();
+            assert_eq!(*nvic.current_priority.lock().unwrap(), vec![i16::MAX]);
+            assert!(nvic.executing_interrupt.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
+    fn inner_return_keeps_outer_handler_executing() {
+        let nvic = Nvic::default();
+        assert!(nvic.interrupt_begin(0x80));
+        assert!(nvic.interrupt_begin(0x20));
+        // complete 0x20
+        nvic.interrupt_complete();
+        assert!(nvic.executing_interrupt.load(Ordering::Acquire));
+        assert_eq!(*nvic.current_priority.lock().unwrap(), vec![i16::MAX, 0x80]);
+        // complete 0x80
+        nvic.interrupt_complete();
+        assert!(nvic.executing_interrupt.load(Ordering::Acquire));
+        assert_eq!(*nvic.current_priority.lock().unwrap(), vec![i16::MAX]);
+    }
+
+    #[test]
+    fn inner_return_restores_outer_preemption_threshold() {
+        let nvic = Nvic::default();
+        assert!(nvic.interrupt_begin(0x80));
+        assert!(nvic.interrupt_begin(0x20));
+        // complete 0x20
+        nvic.interrupt_complete();
+        // 0xa0 cannot preempt the resumed 0x80, but 0x40 can
+        assert!(!nvic.interrupt_begin(0xa0));
+        assert!(nvic.interrupt_begin(0x40));
+        // complete 0x40
+        nvic.interrupt_complete();
+        assert!(nvic.executing_interrupt.load(Ordering::Acquire));
+        assert_eq!(*nvic.current_priority.lock().unwrap(), vec![i16::MAX, 0x80]);
+        // complete 0x80
+        nvic.interrupt_complete();
+        assert_eq!(*nvic.current_priority.lock().unwrap(), vec![i16::MAX]);
     }
 }
